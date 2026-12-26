@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>Smart-City Traffic Operations Center — Hyderabad ITS</title>
+    <link rel="stylesheet" th:href="@{/vendor/leaflet/leaflet.css}" href="/vendor/leaflet/leaflet.css"/>
+    <link rel="stylesheet" th:href="@{/css/dashboard.css}" href="/css/dashboard.css"/>
+</head>
+<body>
+<header class="topbar">
+    <div class="brand">
+        <div class="brand-badge">HYD</div>
+        <div>
+            <div class="brand-title-row">
+                <h1>Smart-City Traffic Operations Center</h1>
+                <span class="live-link-pill"><span class="pulse-dot"></span>HYDERABAD METRO LIVE</span>
+            </div>
+            <p class="subtitle">Greater Hyderabad Intelligent Transportation System · BPR Congestion Routing · Green-Wave Preemption</p>
+        </div>
+    </div>
+
+    <div class="topbar-right">
+        <div class="ops-clock">
+            <span class="clock-label">IST OPS CLOCK</span>
+            <strong id="opsClock">--:--:--</strong>
+        </div>
+        <div class="sim-controls">
+            <span id="simStatusBadge" class="status-pill status-running">AUTO-TICK ON</span>
+            <span class="tick-counter">TICK <strong id="kpiTick" th:text="${snapshot.kpis.simulationTick}">0</strong></span>
+            <button type="button" class="btn btn-secondary" onclick="stepSimulation()">Step +1</button>
+            <button type="button" id="toggleSimBtn" class="btn btn-warning" onclick="toggleSimulation()">Pause</button>
+            <button type="button" class="btn btn-danger" onclick="resetSimulation()">Reset</button>
+        </div>
+    </div>
+</header>
+
+<!-- Hyderabad Quick Scenarios -->
+<section class="scenario-bar">
+    <span class="scenario-label">HYDERABAD SCENARIOS:</span>
+    <button type="button" class="btn btn-xs btn-scenario" onclick="distributeCityTraffic()">⚡ Balance All City Routes</button>
+    <button type="button" class="btn btn-xs btn-scenario" onclick="runScenario('IT_SURGE')">🚦 IT Corridor Peak Surge</button>
+    <button type="button" class="btn btn-xs btn-scenario" onclick="runScenario('CHARMINAR_JUBILEE')">🚑 Charminar → Jubilee Hills Code-3</button>
+    <button type="button" class="btn btn-xs btn-scenario" onclick="runScenario('MONSOON_PVNR')">⛈ Monsoon Flood on PVNR Expy</button>
+    <button type="button" class="btn btn-xs btn-scenario" onclick="runScenario('PANJAGUTTA_CONFLICT')">🚨 Dual Emergency @ Panjagutta</button>
+    <div class="scenario-spacer"></div>
+    <span class="scenario-hint" id="syncStatus">Synced every 2.5s</span>
+</section>
+
+<!-- Telemetry KPI Strip -->
+<section class="kpi-strip">
+    <div class="kpi-card">
+        <div class="kpi-top">
+            <span class="kpi-label">Network Load</span>
+            <span class="kpi-unit">V/C AVG</span>
+        </div>
+        <span class="kpi-value" id="kpiDensity" th:text="${#numbers.formatPercent(snapshot.kpis.averageTrafficDensity, 1, 0)}">45%</span>
+        <div class="kpi-bar"><div id="kpiDensityBar" class="kpi-bar-fill" style="width:45%"></div></div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-top">
+            <span class="kpi-label">Route Utilization</span>
+            <span class="kpi-unit">ALL LINKS</span>
+        </div>
+        <span class="kpi-value text-green" id="kpiUtilization" th:text="${snapshot.kpis.routeUtilizationPercent + '%'}">100%</span>
+        <span class="kpi-sub"><strong id="kpiUtilizedCount" th:text="${snapshot.kpis.utilizedSegmentsCount}">0</strong> of <span id="kpiTotalRoads" th:text="${snapshot.kpis.totalRoadSegments}">166</span> links active</span>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-top">
+            <span class="kpi-label">Congested Corridors</span>
+            <span class="kpi-unit">&ge;75%</span>
+        </div>
+        <span class="kpi-value text-amber" id="kpiCongested" th:text="${snapshot.kpis.congestedSegmentsCount}">0</span>
+        <span class="kpi-sub">Network load &ge; 75% V/C</span>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-top">
+            <span class="kpi-label">Road Closures</span>
+            <span class="kpi-unit">BLOCKED</span>
+        </div>
+        <span class="kpi-value text-red" id="kpiClosed" th:text="${snapshot.kpis.closedSegmentsCount}">0</span>
+        <span class="kpi-sub">Active incidents: <strong id="kpiIncidents" th:text="${snapshot.kpis.activeIncidentsCount}">0</strong></span>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-top">
+            <span class="kpi-label">Emergency Units</span>
+            <span class="kpi-unit">ACTIVE</span>
+        </div>
+        <span class="kpi-value text-cyan" id="kpiEmergencies" th:text="${snapshot.kpis.activeEmergencyDispatchesCount}">0</span>
+        <span class="kpi-sub">Green-Wave Signals: <strong id="kpiPreempted" class="text-green" th:text="${snapshot.kpis.preemptedSignalsCount}">0</strong></span>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-top">
+            <span class="kpi-label">Meteorology</span>
+            <span class="kpi-unit">HYD GRID</span>
+        </div>
+        <span class="kpi-value" id="kpiWeather" th:text="${snapshot.kpis.dominantWeather}">CLEAR</span>
+        <span class="kpi-sub" id="kpiWeatherAdvisory">Clear sky, nominal grip</span>
+    </div>
+</section>
+
+<div id="toastBanner" class="toast hidden"></div>
+
+<main class="tmc-workspace">
+    <!-- Left Primary Real Hyderabad GIS Map & Asset Inspector -->
+    <section class="panel map-panel">
+        <div class="panel-header">
+            <div class="panel-title-group">
+                <h2>Hyderabad Live City Road Network &amp; Signal Grid</h2>
+                <span class="badge" id="networkMetaBadge">30 Junctions · 90 Segments</span>
+            </div>
+            <div class="map-toolbar">
+                <select id="basemapSelect" class="basemap-select" onchange="switchBasemap(this.value)">
+                    <option value="DARK">Dark Ops Map</option>
+                    <option value="OSM">OSM Street Map</option>
+                </select>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="fitCityView()">Reset View</button>
+            </div>
+        </div>
+
+        <div class="map-wrapper" id="mapWrapper">
+            <div class="map-hud-top">
+                <div class="hud-pill" id="hudWeatherPill">CLEAR · 100% GRIP</div>
+                <div class="hud-pill" id="hudPreemptionPill">GREEN-WAVE: STANDBY</div>
+            </div>
+
+            <div id="hyderabadMap"></div>
+            <div id="weatherTintOverlay" class="weather-tint-overlay"></div>
+
+            <div class="map-legend-bar">
+                <span class="legend-item"><i class="dot dot-green"></i>Free Flow (&lt;52%)</span>
+                <span class="legend-item"><i class="dot dot-amber"></i>Moderate (52–77%)</span>
+                <span class="legend-item"><i class="dot dot-red"></i>Heavy / Closed (&ge;78%)</span>
+                <span class="legend-item"><i class="dot dot-cyan"></i>Green-Wave Preemption</span>
+                <span class="legend-item"><i class="dot dot-purple"></i>Recommended Route</span>
+                <span class="legend-item"><i class="dot dot-orange"></i>Active Incident</span>
+            </div>
+        </div>
+
+        <!-- Live Asset Telemetry Inspector -->
+        <div class="inspector-card" id="assetInspector">
+            <div class="inspector-empty" id="selectedElementInfo">
+                Click any Hyderabad junction or road segment on the map to inspect real-time speed, V/C load, signal phase, and pre-fill route/dispatch controls.
+            </div>
+        </div>
+    </section>
+
+    <!-- Right Operations Console with Tabs -->
+    <aside class="panel ops-panel">
+        <div class="tabs-header">
+            <button type="button" class="tab-btn active" data-tab="tab-emergency" onclick="switchTab('tab-emergency', this)">
+                🚨 Emergency
+            </button>
+            <button type="button" class="tab-btn" data-tab="tab-routing" onclick="switchTab('tab-routing', this)">
+                🧭 Routing
+            </button>
+            <button type="button" class="tab-btn" data-tab="tab-conditions" onclick="switchTab('tab-conditions', this)">
+                ⚠️ Incidents &amp; Env
+            </button>
+        </div>
+
+        <!-- Tab 1: Emergency Dispatch -->
+        <div id="tab-emergency" class="tab-pane active">
+            <form id="emergencyForm" class="form-grid" onsubmit="submitEmergencyDispatch(event)">
+                <label>
+                    Unit Callsign
+                    <input type="text" id="emgVehicleId" value="HYD-AMB-108" required/>
+                </label>
+                <label>
+                    Vehicle Type
+                    <select id="emgType">
+                        <option th:each="et : ${emergencyTypes}" th:value="${et}" th:text="${et}">AMBULANCE</option>
+                    </select>
+                </label>
+                <label>
+                    Priority Tier
+                    <select id="emgPriority">
+                        <option th:each="ep : ${emergencyPriorities}" th:value="${ep}" th:text="${ep}">CRITICAL_LIFE_THREAT</option>
+                    </select>
+                </label>
+                <label>
+                    Origin Junction
+                    <select id="emgOrigin" required></select>
+                </label>
+                <label>
+                    Destination Junction
+                    <select id="emgDestination" required></select>
+                </label>
+                <label>
+                    Dispatch Notes
+                    <input type="text" id="emgNotes" placeholder="108 Ambulance / Fire response"/>
+                </label>
+                <button type="submit" class="btn btn-cyan span-2">Dispatch &amp; Preempt Hyderabad Corridor</button>
+            </form>
+
+            <div class="section-subhead">
+                <span>Active &amp; Recent Dispatches</span>
+            </div>
+            <div id="emergencyList" class="results-list tall-list"></div>
+        </div>
+
+        <!-- Tab 2: Route Optimization -->
+        <div id="tab-routing" class="tab-pane">
+            <form id="routeForm" class="form-grid" onsubmit="submitRouteRequest(event)">
+                <label>
+                    Origin Junction
+                    <select id="routeOrigin" required></select>
+                </label>
+                <label>
+                    Destination Junction
+                    <select id="routeDestination" required></select>
+                </label>
+                <label>
+                    Vehicle Class
+                    <select id="routeVehicleClass">
+                        <option th:each="vc : ${vehicleClasses}" th:value="${vc}" th:text="${vc}">CIVILIAN</option>
+                    </select>
+                </label>
+                <label>
+                    Max Alternatives
+                    <select id="routeAlternatives">
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                        <option value="3">3</option>
+                        <option value="4">4</option>
+                        <option value="5" selected>5</option>
+                        <option value="6">6</option>
+                        <option value="7">7</option>
+                        <option value="8">8</option>
+                    </select>
+                </label>
+                <label class="checkbox-label span-2">
+                    <input type="checkbox" id="showAllRoutes" checked onchange="redrawRouteOverlay()"/>
+                    Show all alternative corridors on map simultaneously
+                </label>
+                <label class="checkbox-label span-2">
+                    <input type="checkbox" id="routeAvoidHighways"/>
+                    Avoid Highways / Outer Ring Road (non-emergency)
+                </label>
+                <button type="submit" class="btn btn-primary span-2">Compute Optimized Hyderabad Routes</button>
+            </form>
+
+            <div id="routeResults" class="results-list tall-list">
+                <p class="muted">Choose origin &amp; destination across Hyderabad to compute fastest and alternate corridors.</p>
+            </div>
+        </div>
+
+        <!-- Tab 3: Incidents, Density & Weather -->
+        <div id="tab-conditions" class="tab-pane">
+            <div class="subpanel no-border-top">
+                <h3>Report Road Incident</h3>
+                <form id="incidentForm" class="form-grid" onsubmit="submitIncident(event)">
+                    <label class="span-2">
+                        Road Segment
+                        <select id="incRoadId" required></select>
+                    </label>
+                    <label>
+                        Incident Type
+                        <select id="incType">
+                            <option th:each="it : ${incidentTypes}" th:value="${it}" th:text="${it}">ACCIDENT</option>
+                        </select>
+                    </label>
+                    <label>
+                        Severity
+                        <select id="incSeverity">
+                            <option th:each="is : ${incidentSeverities}" th:value="${is}" th:text="${is}">HIGH</option>
+                        </select>
+                    </label>
+                    <label>
+                        Blocked Lanes
+                        <input type="number" id="incBlockedLanes" min="0" max="8" value="1"/>
+                    </label>
+                    <label>
+                        Duration (Ticks)
+                        <input type="number" id="incDuration" min="1" max="500" value="10"/>
+                    </label>
+                    <label class="checkbox-label span-2">
+                        <input type="checkbox" id="incFullClosure"/>
+                        Force Full Roadway Closure
+                    </label>
+                    <button type="submit" class="btn btn-warning span-2">Inject Incident &amp; Re-optimize</button>
+                </form>
+                <div id="incidentList" class="compact-list"></div>
+            </div>
+
+            <div class="subpanel split-forms">
+                <div>
+                    <h3>Traffic Density</h3>
+                    <form id="densityForm" class="form-stack" onsubmit="submitDensity(event)">
+                        <label>
+                            Target Road
+                            <select id="densityRoadId"></select>
+                        </label>
+                        <label>
+                            Target Zone (if Road blank)
+                            <select id="densityZone">
+                                <option value="">-- Selected Road --</option>
+                                <option value="IT_CORRIDOR">IT_CORRIDOR</option>
+                                <option value="CENTRAL">CENTRAL</option>
+                                <option value="OLD_CITY">OLD_CITY</option>
+                                <option value="SECUNDERABAD">SECUNDERABAD</option>
+                                <option value="WEST_CORE">WEST_CORE</option>
+                                <option value="NORTH_WEST">NORTH_WEST</option>
+                                <option value="NORTH">NORTH</option>
+                                <option value="EAST">EAST</option>
+                                <option value="SOUTH_EAST">SOUTH_EAST</option>
+                                <option value="SOUTH_WEST">SOUTH_WEST</option>
+                                <option value="SOUTH">SOUTH</option>
+                                <option value="AIRPORT">AIRPORT</option>
+                                <option value="ORR">ORR</option>
+                            </select>
+                        </label>
+                        <label>
+                            Load: <strong id="densityValLabel">0.85</strong>
+                            <input type="range" id="densityValue" min="0" max="1.6" step="0.05" value="0.85"
+                                   oninput="document.getElementById('densityValLabel').textContent = Number(this.value).toFixed(2)"/>
+                        </label>
+                        <button type="submit" class="btn btn-secondary">Apply Load</button>
+                    </form>
+                </div>
+
+                <div>
+                    <h3>Weather Grid</h3>
+                    <form id="weatherForm" class="form-stack" onsubmit="submitWeather(event)">
+                        <label>
+                            Condition
+                            <select id="weatherCondition">
+                                <option th:each="wc : ${weatherConditions}" th:value="${wc}" th:text="${wc}">CLEAR</option>
+                            </select>
+                        </label>
+                        <label>
+                            Scope
+                            <select id="weatherScope">
+                                <option value="CITY">Whole Hyderabad</option>
+                                <option value="ZONE:IT_CORRIDOR">Zone: IT_CORRIDOR</option>
+                                <option value="ZONE:CENTRAL">Zone: CENTRAL</option>
+                                <option value="ZONE:OLD_CITY">Zone: OLD_CITY</option>
+                                <option value="ZONE:AIRPORT">Zone: AIRPORT</option>
+                                <option value="ZONE:ORR">Zone: ORR</option>
+                                <option value="ROAD">Selected Road Below</option>
+                            </select>
+                        </label>
+                        <label>
+                            Road (if Scope = Road)
+                            <select id="weatherRoadId"></select>
+                        </label>
+                        <button type="submit" class="btn btn-secondary">Apply Weather</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- Bottom Left: Corridor Telemetry Matrix -->
+    <section class="panel matrix-panel">
+        <div class="panel-header">
+            <div class="panel-title-group">
+                <h2>Hyderabad Corridor Telemetry Matrix</h2>
+                <span class="badge">Sorted by Congestion / Hazard</span>
+            </div>
+            <div class="matrix-filters">
+                <input type="text" id="roadFilterInput" placeholder="Filter road or junction..." oninput="renderTelemetryTable()"/>
+                <select id="roadFilterStatus" onchange="renderTelemetryTable()">
+                    <option value="ALL">All Corridors</option>
+                    <option value="CONGESTED">Congested (&ge;65%)</option>
+                    <option value="INCIDENTS">Incidents / Closed</option>
+                    <option value="PREEMPTED">Green-Wave Preempted</option>
+                </select>
+            </div>
+        </div>
+        <div class="table-scroll">
+            <table class="telemetry-table">
+                <thead>
+                <tr>
+                    <th>Road Link</th>
+                    <th>Corridor</th>
+                    <th>Type</th>
+                    <th>Load</th>
+                    <th>Lanes</th>
+                    <th>Weather</th>
+                    <th>State</th>
+                </tr>
+                </thead>
+                <tbody id="telemetryTableBody"></tbody>
+            </table>
+        </div>
+    </section>
+
+    <!-- Bottom Right: Decision & Preemption Audit Log -->
+    <section class="panel events-panel">
+        <div class="panel-header">
+            <h2>Decision &amp; Preemption Audit Stream</h2>
+            <button type="button" class="btn btn-xs btn-secondary" onclick="refreshSnapshot()">Refresh</button>
+        </div>
+        <div id="eventFeed" class="event-feed"></div>
+    </section>
+</main>
+
+<script th:src="@{/vendor/leaflet/leaflet.js}" src="/vendor/leaflet/leaflet.js"></script>
+<script th:src="@{/js/dashboard.js}" src="/js/dashboard.js"></script>
+</body>
+</html>
